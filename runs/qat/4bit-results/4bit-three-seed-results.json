@@ -1,0 +1,112 @@
+{
+  "dataset": "ImageNet-100",
+  "split": "val_final",
+  "evaluation_images_per_run": 5000,
+  "training": {
+    "epochs": 10,
+    "weight_budget_bits": 4,
+    "activation_bits": 8,
+    "alpha": 0.7,
+    "tau": 4,
+    "learning_rate": 0.0001,
+    "batch_size": 256,
+    "selection": "highest top-1 on the 1,000-image training holdout"
+  },
+  "scores": [
+    {
+      "seed": 0,
+      "method": "uniform",
+      "correct": 4347,
+      "n": 5000,
+      "top1_pct": 86.94,
+      "nll": 0.4519038200378418,
+      "ece_pct": 2.6428846642374992,
+      "size_mb": 5.65896,
+      "selected_epoch": 9
+    },
+    {
+      "seed": 0,
+      "method": "sgmp",
+      "correct": 4353,
+      "n": 5000,
+      "top1_pct": 87.06,
+      "nll": 0.4479924738407135,
+      "ece_pct": 2.4074118584394455,
+      "size_mb": 5.63848,
+      "selected_epoch": 10
+    },
+    {
+      "seed": 1,
+      "method": "uniform",
+      "correct": 4345,
+      "n": 5000,
+      "top1_pct": 86.9,
+      "nll": 0.45316728949546814,
+      "ece_pct": 2.4712391197681427,
+      "size_mb": 5.65896,
+      "selected_epoch": 8
+    },
+    {
+      "seed": 1,
+      "method": "sgmp",
+      "correct": 4353,
+      "n": 5000,
+      "top1_pct": 87.06,
+      "nll": 0.4502532184123993,
+      "ece_pct": 2.324448525905609,
+      "size_mb": 5.63848,
+      "selected_epoch": 6
+    },
+    {
+      "seed": 2,
+      "method": "uniform",
+      "correct": 4354,
+      "n": 5000,
+      "top1_pct": 87.08,
+      "nll": 0.45217567682266235,
+      "ece_pct": 2.553100883960724,
+      "size_mb": 5.65896,
+      "selected_epoch": 10
+    },
+    {
+      "seed": 2,
+      "method": "sgmp",
+      "correct": 4354,
+      "n": 5000,
+      "top1_pct": 87.08,
+      "nll": 0.4476696848869324,
+      "ece_pct": 2.2542890161275864,
+      "size_mb": 5.63848,
+      "selected_epoch": 10
+    }
+  ],
+  "mean_top1_pct": {
+    "uniform": 86.97333333333333,
+    "sgmp": 87.06666666666666
+  },
+  "sample_sd_top1_pct": {
+    "uniform": 0.0945163125250494,
+    "sgmp": 0.011547005383790217
+  },
+  "sgmp_minus_uniform_paired_pp": [
+    0.12,
+    0.16,
+    0.0
+  ],
+  "mean_paired_difference_pp": 0.09333333333333334,
+  "sample_sd_paired_difference_pp": 0.08326663997864531,
+  "sgmp_wins": 2,
+  "ties": 1,
+  "seed0_source": "Team milestone checkpoints",
+  "seeds1_and_2_source": "Google Colab",
+  "new_run_accelerator": {
+    "uniform_kd_s1": "Tesla T4",
+    "sgmp_kd_s1": "Tesla T4",
+    "uniform_kd_s2": "Tesla T4",
+    "sgmp_kd_s2": "Tesla T4"
+  },
+  "ce_only_seed0_top1_pct": {
+    "uniform": 86.46,
+    "sgmp": 86.96
+  }
+}
