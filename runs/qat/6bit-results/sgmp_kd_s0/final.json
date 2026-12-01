@@ -1,0 +1,16 @@
+{
+ "top1": 87.3799979686737,
+ "nll": 0.42809322476387024,
+ "ece": 2.1806396543979645,
+ "n": 5000,
+ "split": "val_final",
+ "size_mb": 8.436048,
+ "best_epoch": 1,
+ "lr": 0.0001,
+ "wbits": null,
+ "bitmap": "runs/sgmp/bitmap_sgmp_greedy_u6.json",
+ "abits": 8,
+ "alpha": 0.7,
+ "tau": 4.0,
+ "seed": 0
+}
