@@ -162,6 +162,100 @@ def fig_qat(runs, out):
     save(fig, out, "fig_qat")
 
 
+CORRUPTIONS = ["gaussian_noise", "shot_noise", "impulse_noise", "defocus_blur", "glass_blur",
+               "motion_blur", "zoom_blur", "snow", "frost", "fog", "brightness", "contrast",
+               "elastic_transform", "pixelate", "jpeg_compression"]
+
+
+def _ms(xs):
+    m = sum(xs) / len(xs)
+    sd = (sum((x - m) ** 2 for x in xs) / (len(xs) - 1)) ** 0.5 if len(xs) > 1 else 0.0
+    return m, sd
+
+
+def _group_label(g):
+    method, budget, loss = g
+    if method == "fp32":
+        return "FP32"
+    name = f"Uniform {budget:g}-bit" if method == "uniform" else f"SGMP @ {budget:g}-bit size"
+    return name + (" (CE only)" if loss == "ce" else "")
+
+
+def fig_imagenet_c(runs, out):
+    """H4: robustness and calibration under corruption. Reads runs/imagenet_c/*.jsonl from imagenet_c.py."""
+    rows = [r for p in sorted(glob.glob(os.path.join(runs, "imagenet_c", "*.jsonl"))) for r in jl(p)]
+    if not rows:
+        return
+    models = {}
+    for r in rows:
+        models.setdefault(r["model"], {})[(r["corruption"], r["severity"])] = r   # last row wins on duplicates
+    groups = {}
+    for name, R in models.items():
+        if len(R) != 75:
+            print(f"imagenet_c: {name} has {len(R)}/75 rows, left out")
+            continue
+        r0 = next(iter(R.values()))
+        groups.setdefault((r0["method"], float(r0["budget"]), r0["loss"]), []).append(R)
+    order = sorted(groups, key=lambda g: (g[0] != "fp32", -g[1], g[2] == "ce", g[0] != "uniform"))
+
+    def per_model(R, key, sel=lambda c, s: True):
+        v = [r[key] for (c, s), r in R.items() if sel(c, s)]
+        return sum(v) / len(v)
+
+    print("\n| Model | Seeds | Clean top-1 | ImageNet-C top-1 | Relative top-1 (%) | Clean ECE | ImageNet-C ECE |"
+          "\n|---|---|---|---|---|---|---|")
+    for g in order:
+        Ms = groups[g]
+        cells = [_ms([next(iter(R.values()))[k] for R in Ms]) for k in ("clean_top1", "clean_ece")]
+        c_top1, c_rel, c_ece = (_ms([per_model(R, k) for R in Ms]) for k in ("top1", "relative", "ece"))
+        f = lambda t, scale=1: f"{t[0]*scale:.2f} ± {t[1]*scale:.2f}" if len(Ms) > 1 else f"{t[0]*scale:.2f}"
+        print(f"| {_group_label(g)} | {len(Ms)} | {f(cells[0])} | {f(c_top1)} | {f(c_rel, 100)} | "
+              f"{f(cells[1])} | {f(c_ece)} |")
+
+    # Severity curves: KD models and FP32. Colour = method, line style = budget, as in fig_teaser.
+    style = lambda g: dict(color=INK2 if g[0] == "fp32" else C[0] if g[0] == "sgmp" else C[1],
+                           ls=(0, (3, 2)) if g[0] == "fp32" else "-" if g[1] <= 4 else (0, (1, 1.5)),
+                           marker="" if g[0] == "fp32" else "o" if g[0] == "sgmp" else "s")
+    shown = [g for g in order if g[2] != "ce"]
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(7.0, 2.6), gridspec_kw={"wspace": 0.3})
+    sev = range(1, 6)
+    for g in shown:
+        for ax, key, scale in ((a1, "relative", 100), (a2, "ece", 1)):
+            ys = [_ms([per_model(R, key, lambda c, s, v=v: s == v) for R in groups[g]]) for v in sev]
+            ax.errorbar(sev, [y[0] * scale for y in ys], yerr=[y[1] * scale for y in ys], lw=1.8, ms=4.5,
+                        mec=SURF, capsize=2, label=_group_label(g), **style(g))
+    a1.set_ylabel("Corrupted / clean top-1 (%)"); a2.set_ylabel("ECE (%)")
+    a1.set_title("Relative accuracy vs severity", loc="left"); a2.set_title("Calibration vs severity", loc="left")
+    for ax in (a1, a2):
+        ax.set_xlabel("ImageNet-C severity"); ax.set_xticks(list(sev)); ax.grid(axis="x", visible=False)
+    a1.legend(fontsize=7, loc="lower left")
+    save(fig, out, "fig_imagenet_c_severity")
+
+    # Per-corruption change in relative top-1 against FP32 (negative = less robust than FP32).
+    fp = next((g for g in order if g[0] == "fp32"), None)
+    if fp is None:
+        return
+    fpv = {c: per_model(groups[fp][0], "relative", lambda cc, s, c=c: cc == c) for c in CORRUPTIONS}
+    comp = [g for g in shown if g != fp]
+    fig, ax = plt.subplots(figsize=(7.0, 3.6))
+    h = 0.8 / max(len(comp), 1)
+    for i, g in enumerate(comp):
+        d = [_ms([(per_model(R, "relative", lambda cc, s, c=c: cc == c) - fpv[c]) * 100 for R in groups[g]])
+             for c in CORRUPTIONS]
+        ys = [k + (i - (len(comp) - 1) / 2) * h for k in range(len(CORRUPTIONS))]
+        st = style(g)
+        ax.barh(ys, [x[0] for x in d], height=h, xerr=[x[1] for x in d], color=st["color"],
+                alpha=1.0 if g[1] <= 4 else 0.45, error_kw=dict(lw=0.8, capsize=1.5, ecolor=INK2),
+                label=_group_label(g), zorder=3)
+    ax.axvline(0, color=INK2, lw=1)
+    ax.set_yticks(range(len(CORRUPTIONS)), [c.replace("_", " ") for c in CORRUPTIONS], fontsize=7.5)
+    ax.invert_yaxis(); ax.grid(axis="y", visible=False)
+    ax.set_xlabel("Relative top-1 minus FP32's (points, mean over severities)")
+    ax.set_title("Robustness change from quantization, per corruption", loc="left")
+    ax.legend(fontsize=7, loc="lower left", bbox_to_anchor=(0, 1.04), ncol=len(comp), frameon=False)
+    save(fig, out, "fig_imagenet_c_corruptions")
+
+
 def fig_teaser(rows, out, fp32, ptq_rows=None, ymin=60, ymax=90, budgets=(4, 5, 6), qat=None):
     if not rows:
         return
@@ -246,6 +340,7 @@ def main():
     fig_sensitivity(args.runs, args.out)
     fig_ptq(args.runs, args.out, fp32)
     fig_qat(args.runs, args.out)
+    fig_imagenet_c(args.runs, args.out)
 
 
 if __name__ == "__main__":

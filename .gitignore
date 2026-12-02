@@ -13,6 +13,7 @@ runs/fp32/*
 !runs/fp32/final.json
 !runs/qat/
 !runs/qat/**
+!runs/imagenet_c/
 figs/
 logs/*
 !logs/.gitkeep

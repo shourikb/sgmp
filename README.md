@@ -24,7 +24,8 @@ set `DATA` first). Jobs must be pinned to A100/H100 GPUs, because our PyTorch bu
 | `ptq.py` | Uniform post-training quantization sweep (min-max vs MSE scales) |
 | `sgmp.py` | Per-layer sensitivity, greedy and exact-DP bit allocation, random and weight-error controls |
 | `train_qat.py` | LSQ QAT with cross-entropy plus distillation (Eq. 3 in the report) |
-| `imagenet_c.py` | ImageNet-C robustness evaluation, restricted to our 100 classes |
+| `imagenet_c.py` | ImageNet-C robustness evaluation, restricted to our 100 classes (resumes if interrupted) |
+| `run_imagenet_c.sh` | Submits one ImageNet-C eval job per checkpoint; skips finished or queued models. Results go to `runs/imagenet_c/` |
 | `latency.py` | INT8 vs FP32 CPU latency |
 | `analyze.py` | Builds the figures and tables from `runs/` |
 | `check.sh`, `diag_qat.sh` | Cluster job status summary and the QAT learning-rate diagnostic |
