@@ -20,7 +20,6 @@ def our_wnids(data_root):
 
 
 def load_model(args):
-    """Returns (model, meta); meta tags every output row so analyze.py can group runs."""
     if args.ckpt:
         return load_fp32(args.data, args.ckpt), dict(method="fp32", wbits=32, budget=32, loss="-", seed=0)
     a = json.load(open(os.path.join(args.qat_run, "args.json")))

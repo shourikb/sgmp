@@ -186,11 +186,10 @@ FAMILIES = {"Noise": CORRUPTIONS[0:3], "Blur": CORRUPTIONS[3:7], "Weather": CORR
 
 
 def _imagenet_c_groups(runs):
-    """{(method, budget, loss): [ {(corruption, severity): row} per model ]}, complete models only."""
     rows = [r for p in sorted(glob.glob(os.path.join(runs, "imagenet_c", "*.jsonl"))) for r in jl(p)]
     models = {}
     for r in rows:
-        models.setdefault(r["model"], {})[(r["corruption"], r["severity"])] = r   # last row wins on duplicates
+        models.setdefault(r["model"], {})[(r["corruption"], r["severity"])] = r
     groups = {}
     for name, R in models.items():
         if len(R) != 75:
@@ -202,7 +201,6 @@ def _imagenet_c_groups(runs):
 
 
 def _qat_runs(runs):
-    """Every finished QAT run under runs/qat (needs args.json and final.json)."""
     out = []
     for p in sorted(glob.glob(os.path.join(runs, "qat", "**", "args.json"), recursive=True)):
         d = os.path.dirname(p)
@@ -218,7 +216,6 @@ def _qat_runs(runs):
 
 
 def _ptq_points(runs):
-    """{(method, bits): PTQ test top-1}. Matched-size allocations first, uniform MSE PTQ sweep as fallback."""
     pts = {}
     for p in (os.path.join(runs, "sgmp", "allocations.jsonl"), os.path.join(runs, "sgmp_3bit_with2", "allocations.jsonl")):
         for r in jl(p):
@@ -228,12 +225,11 @@ def _ptq_points(runs):
         if r["method"] == "mse" and r["abits"] == 8 and r["wbits"] < 32:
             pts.setdefault(("uniform", float(r["wbits"])), r["top1"])
     if ("uniform", 8.0) in pts:
-        pts.setdefault(("sgmp", 8.0), pts[("uniform", 8.0)])     # at 8 bits every allocation is all-8-bit
+        pts.setdefault(("sgmp", 8.0), pts[("uniform", 8.0)])
     return pts
 
 
 def table_qat(runs):
-    """Table tab:qat: mean ± std over seeds of test top-1 and ECE after QAT, grouped by budget/method/loss."""
     R, ptq = _qat_runs(runs), _ptq_points(runs)
     if not R:
         return
@@ -251,7 +247,6 @@ def table_qat(runs):
 
 
 def fig_imagenet_c_families(runs, out):
-    """fig:reliability left: relative top-1 by corruption family for FP32 and 4-bit KD QAT (mean ± std over seeds)."""
     groups = _imagenet_c_groups(runs)
     items = [(("fp32", 32.0, "-"), "FP32", INK2), (("uniform", 4.0, "kd"), "Uniform 4-bit", C[1]),
              (("sgmp", 4.0, "kd"), "SGMP 4-bit", C[0])]
@@ -277,13 +272,12 @@ def fig_imagenet_c_families(runs, out):
 
 
 def fig_class_drop(runs, out, data, k=10):
-    """fig:reliability right: the k classes with the largest test-accuracy drop from FP32 to 4-bit QAT (seed 0)."""
     paths = {"fp32": "fp32/val_logits.pt", "uniform": "qat/u4_s0/val_logits.pt", "sgmp": "qat/sgmp4_s0/val_logits.pt"}
     paths = {m: os.path.join(runs, p) for m, p in paths.items()}
     if not all(os.path.exists(p) for p in paths.values()):
         print("fig_class_drop: skipped, needs", ", ".join(p for p in paths.values() if not os.path.exists(p)))
         return
-    import torch                                   # lazy: the other figures don't need torch
+    import torch
     pred, Y = {}, None
     for m, p in paths.items():
         d = torch.load(p, map_location="cpu", weights_only=True)
@@ -309,7 +303,6 @@ def fig_class_drop(runs, out, data, k=10):
     ax.legend(fontsize=7, loc="lower left")
     save(fig, out, "fig_class_drop")
 
-    # Text for the paper: concentration of the damage and what the hurt classes turn into.
     for m, dm in (("uniform", d_u), ("sgmp", d_s)):
         lost = int(((pred["fp32"] == Y) & (pred[m] != Y)).sum()); won = int(((pred["fp32"] != Y) & (pred[m] == Y)).sum())
         print(f"class_drop {m}: classes down/same/up = {int((dm < 0).sum())}/{int((dm == 0).sum())}/{int((dm > 0).sum())}; "
@@ -331,7 +324,6 @@ def fig_class_drop(runs, out, data, k=10):
 
 
 def fig_imagenet_c(runs, out):
-    """H4: robustness and calibration under corruption. Reads runs/imagenet_c/*.jsonl from imagenet_c.py."""
     groups = _imagenet_c_groups(runs)
     if not groups:
         return
@@ -351,7 +343,6 @@ def fig_imagenet_c(runs, out):
         print(f"| {_group_label(g)} | {len(Ms)} | {f(cells[0])} | {f(c_top1)} | {f(c_rel, 100)} | "
               f"{f(cells[1])} | {f(c_ece)} |")
 
-    # Severity curves: KD models and FP32. Colour = method, line style = budget, as in fig_teaser.
     style = lambda g: dict(color=INK2 if g[0] == "fp32" else C[0] if g[0] == "sgmp" else C[1],
                            ls=(0, (3, 2)) if g[0] == "fp32" else "-" if g[1] <= 4 else (0, (1, 1.5)),
                            marker="" if g[0] == "fp32" else "o" if g[0] == "sgmp" else "s")
@@ -370,7 +361,6 @@ def fig_imagenet_c(runs, out):
     a1.legend(fontsize=7, loc="lower left")
     save(fig, out, "fig_imagenet_c_severity")
 
-    # Per-corruption change in relative top-1 against FP32 (negative = less robust than FP32).
     fp = next((g for g in order if g[0] == "fp32"), None)
     if fp is None:
         return
@@ -396,8 +386,6 @@ def fig_imagenet_c(runs, out):
 
 
 def fig_teaser(runs, out, fp32, ymin=55, ymax=90):
-    """fig:teaser: test top-1 vs bits per weight, PTQ (dashed) and KD QAT (solid, mean ± std over seeds).
-    An SGMP model sits at the bit width of the uniform model with the same size."""
     ptq, qat = _ptq_points(runs), {}
     for r in _qat_runs(runs):
         if r["loss"] == "kd":
@@ -406,13 +394,12 @@ def fig_teaser(runs, out, fp32, ymin=55, ymax=90):
         print("fig_teaser: skipped, needs PTQ allocations and QAT runs")
         return
     fig, ax = plt.subplots(figsize=(5.2, 3.0))
-    # QAT points of the two methods are ~0.1 apart, invisible at full scale: repeat them in a zoomed inset.
     ins = ax.inset_axes([0.63, 0.09, 0.355, 0.56])
     for m, lab, col, mk in (("uniform", "Uniform", C[1], "s"), ("sgmp", "SGMP (ours)", C[0], "o")):
         P = sorted((b, v) for (mm, b), v in ptq.items() if mm == m)
         ax.plot(*zip(*P), ls=(0, (4, 2)), marker=mk, color=col, mfc=SURF, mec=col, mew=1.3, lw=1.4, ms=5,
                 label=f"{lab}, PTQ (no training)", zorder=3)
-        for b, v in P:                      # points below the axis: arrow + value at the bottom edge
+        for b, v in P:
             if v < ymin:
                 ax.annotate(f"{v:.1f}%", (b, ymin), xytext=(9, 4), textcoords="offset points", fontsize=7,
                             color=col, ha="left", va="bottom")
