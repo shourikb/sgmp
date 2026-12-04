@@ -1,4 +1,4 @@
-import argparse, glob, json, os
+import argparse, glob, json, os, re
 
 import matplotlib
 matplotlib.use("Agg")
@@ -181,11 +181,13 @@ def _group_label(g):
     return name + (" (CE only)" if loss == "ce" else "")
 
 
-def fig_imagenet_c(runs, out):
-    """H4: robustness and calibration under corruption. Reads runs/imagenet_c/*.jsonl from imagenet_c.py."""
+FAMILIES = {"Noise": CORRUPTIONS[0:3], "Blur": CORRUPTIONS[3:7], "Weather": CORRUPTIONS[7:11],
+            "Digital": CORRUPTIONS[11:15]}
+
+
+def _imagenet_c_groups(runs):
+    """{(method, budget, loss): [ {(corruption, severity): row} per model ]}, complete models only."""
     rows = [r for p in sorted(glob.glob(os.path.join(runs, "imagenet_c", "*.jsonl"))) for r in jl(p)]
-    if not rows:
-        return
     models = {}
     for r in rows:
         models.setdefault(r["model"], {})[(r["corruption"], r["severity"])] = r   # last row wins on duplicates
@@ -196,6 +198,143 @@ def fig_imagenet_c(runs, out):
             continue
         r0 = next(iter(R.values()))
         groups.setdefault((r0["method"], float(r0["budget"]), r0["loss"]), []).append(R)
+    return groups
+
+
+def _qat_runs(runs):
+    """Every finished QAT run under runs/qat (needs args.json and final.json)."""
+    out = []
+    for p in sorted(glob.glob(os.path.join(runs, "qat", "**", "args.json"), recursive=True)):
+        d = os.path.dirname(p)
+        if not os.path.exists(os.path.join(d, "final.json")):
+            continue
+        a, r = json.load(open(p)), json.load(open(os.path.join(d, "final.json")))
+        uni = a["wbits"] is not None
+        out.append(dict(run=os.path.relpath(d, os.path.join(runs, "qat")), method="uniform" if uni else "sgmp",
+                        budget=float(a["wbits"]) if uni else float(re.search(r"_u([\d.]+)\.json$", a["bitmap"]).group(1)),
+                        loss="ce" if a["alpha"] == 0 else "kd", seed=a["seed"], top1=r["top1"], ece=r["ece"],
+                        size_mb=r["size_mb"]))
+    return out
+
+
+def _ptq_points(runs):
+    """{(method, bits): PTQ test top-1}. Matched-size allocations first, uniform MSE PTQ sweep as fallback."""
+    pts = {}
+    for p in (os.path.join(runs, "sgmp", "allocations.jsonl"), os.path.join(runs, "sgmp_3bit_with2", "allocations.jsonl")):
+        for r in jl(p):
+            if r["algo"] in ("uniform", "sgmp_greedy"):
+                pts[("uniform" if r["algo"] == "uniform" else "sgmp", float(r["u"]))] = r["val_top1"]
+    for r in jl(os.path.join(runs, "ptq", "ptq.jsonl")):
+        if r["method"] == "mse" and r["abits"] == 8 and r["wbits"] < 32:
+            pts.setdefault(("uniform", float(r["wbits"])), r["top1"])
+    if ("uniform", 8.0) in pts:
+        pts.setdefault(("sgmp", 8.0), pts[("uniform", 8.0)])     # at 8 bits every allocation is all-8-bit
+    return pts
+
+
+def table_qat(runs):
+    """Table tab:qat: mean ± std over seeds of test top-1 and ECE after QAT, grouped by budget/method/loss."""
+    R, ptq = _qat_runs(runs), _ptq_points(runs)
+    if not R:
+        return
+    groups = {}
+    for r in R:
+        groups.setdefault((r["budget"], r["loss"], r["method"]), []).append(r)
+    print("\n| Budget | Model | Loss | Size (MB) | Seeds | PTQ init | After QAT | ECE | Runs |\n|---|---|---|---|---|---|---|---|---|")
+    for g in sorted(groups, key=lambda g: (-g[0], g[1] == "ce", g[2] != "uniform")):
+        rs = sorted(groups[g], key=lambda r: r["seed"])
+        t, e = _ms([r["top1"] for r in rs]), _ms([r["ece"] for r in rs])
+        init = ptq.get((g[2], g[0]))
+        print(f"| {g[0]:g} | {g[2]} | {g[1]} | {rs[0]['size_mb']:.2f} | {len(rs)} | "
+              f"{'' if init is None else f'{init:.1f}'} | {t[0]:.2f} ± {t[1]:.2f} | {e[0]:.2f} ± {e[1]:.2f} | "
+              + ", ".join(f"{r['run']}={r['top1']:.2f}" for r in rs) + " |")
+
+
+def fig_imagenet_c_families(runs, out):
+    """fig:reliability left: relative top-1 by corruption family for FP32 and 4-bit KD QAT (mean ± std over seeds)."""
+    groups = _imagenet_c_groups(runs)
+    items = [(("fp32", 32.0, "-"), "FP32", INK2), (("uniform", 4.0, "kd"), "Uniform 4-bit", C[1]),
+             (("sgmp", 4.0, "kd"), "SGMP 4-bit", C[0])]
+    items = [i for i in items if i[0] in groups]
+    if len(items) < 2:
+        return
+    cats = list(FAMILIES) + ["Mean of 15"]
+    sel = {**FAMILIES, "Mean of 15": CORRUPTIONS}
+    fig, ax = plt.subplots(figsize=(3.4, 2.3))
+    w = 0.8 / len(items)
+    print("\n| Model | " + " | ".join(cats) + " |\n" + "|---" * (len(cats) + 1) + "|")
+    for i, (g, lab, col) in enumerate(items):
+        vals = [_ms([100 * sum(r["relative"] for (c, s), r in R.items() if c in sel[k]) / (5 * len(sel[k]))
+                     for R in groups[g]]) for k in cats]
+        xs = [k + (i - (len(items) - 1) / 2) * w for k in range(len(cats))]
+        ax.bar(xs, [v[0] for v in vals], width=w, color=col, label=lab, zorder=3,
+               yerr=[v[1] for v in vals], error_kw=dict(lw=0.8, capsize=1.5, ecolor=INK))
+        print(f"| {lab} | " + " | ".join(f"{m:.1f} ± {s:.1f}" if len(groups[g]) > 1 else f"{m:.1f}" for m, s in vals) + " |")
+    ax.set_xticks(range(len(cats)), cats, fontsize=7.5)
+    ax.set_ylabel("Corrupted / clean top-1 (%)"); ax.set_ylim(0, 80); ax.grid(axis="x", visible=False)
+    ax.legend(fontsize=7, loc="upper left", ncol=1)
+    save(fig, out, "fig_imagenet_c_families")
+
+
+def fig_class_drop(runs, out, data, k=10):
+    """fig:reliability right: the k classes with the largest test-accuracy drop from FP32 to 4-bit QAT (seed 0)."""
+    paths = {"fp32": "fp32/val_logits.pt", "uniform": "qat/u4_s0/val_logits.pt", "sgmp": "qat/sgmp4_s0/val_logits.pt"}
+    paths = {m: os.path.join(runs, p) for m, p in paths.items()}
+    if not all(os.path.exists(p) for p in paths.values()):
+        print("fig_class_drop: skipped, needs", ", ".join(p for p in paths.values() if not os.path.exists(p)))
+        return
+    import torch                                   # lazy: the other figures don't need torch
+    pred, Y = {}, None
+    for m, p in paths.items():
+        d = torch.load(p, map_location="cpu", weights_only=True)
+        pred[m], Y = d["logits"].argmax(1), d["labels"]
+    n = int(Y.max()) + 1
+    acc = {m: torch.stack([(P[Y == c] == c).float().mean() * 100 for c in range(n)]) for m, P in pred.items()}
+    names = [f"class {c}" for c in range(n)]
+    if data and os.path.exists(os.path.join(data, "classes.json")):
+        from timm.data import ImageNetInfo
+        info, idx = ImageNetInfo(), json.load(open(os.path.join(data, "classes.json")))
+        names = [info.index_to_description(i).split(",")[0] for i in idx]
+    d_u, d_s = acc["uniform"] - acc["fp32"], acc["sgmp"] - acc["fp32"]
+    top = sorted(range(n), key=lambda c: float(d_u[c] + d_s[c]))[:k]
+
+    fig, ax = plt.subplots(figsize=(3.4, 2.6))
+    h = 0.38
+    ys = range(len(top))
+    ax.barh([y - h / 2 for y in ys], [float(d_u[c]) for c in top], height=h, color=C[1], label="Uniform 4-bit", zorder=3)
+    ax.barh([y + h / 2 for y in ys], [float(d_s[c]) for c in top], height=h, color=C[0], label="SGMP 4-bit", zorder=3)
+    ax.axvline(0, color=INK2, lw=1)
+    ax.set_yticks(list(ys), [names[c] for c in top], fontsize=7); ax.invert_yaxis(); ax.grid(axis="y", visible=False)
+    ax.set_xlabel("Change in test top-1 vs FP32 (points)")
+    ax.legend(fontsize=7, loc="lower left")
+    save(fig, out, "fig_class_drop")
+
+    # Text for the paper: concentration of the damage and what the hurt classes turn into.
+    for m, dm in (("uniform", d_u), ("sgmp", d_s)):
+        lost = int(((pred["fp32"] == Y) & (pred[m] != Y)).sum()); won = int(((pred["fp32"] != Y) & (pred[m] == Y)).sum())
+        print(f"class_drop {m}: classes down/same/up = {int((dm < 0).sum())}/{int((dm == 0).sum())}/{int((dm > 0).sum())}; "
+              f"images FP32-right->wrong {lost}, wrong->right {won}; mean change {float(dm.mean()):+.2f}")
+    print(f"class_drop: Pearson r of per-class change, uniform vs SGMP = "
+          f"{float(torch.corrcoef(torch.stack([d_u, d_s]))[0, 1]):.2f}")
+    print("\n| Class | FP32 | Uniform | SGMP | Uniform's top confusion | SGMP's top confusion |\n|---|---|---|---|---|---|")
+    for c in top:
+        conf = []
+        for m in ("uniform", "sgmp"):
+            wrong = pred[m][(Y == c) & (pred[m] != c)]
+            if len(wrong):
+                v, cnt = torch.unique(wrong, return_counts=True)
+                conf.append(f"{names[int(v[cnt.argmax()])]} ({int(cnt.max())})")
+            else:
+                conf.append("-")
+        print(f"| {names[c]} | {float(acc['fp32'][c]):.0f} | {float(acc['uniform'][c]):.0f} | {float(acc['sgmp'][c]):.0f} | "
+              f"{conf[0]} | {conf[1]} |")
+
+
+def fig_imagenet_c(runs, out):
+    """H4: robustness and calibration under corruption. Reads runs/imagenet_c/*.jsonl from imagenet_c.py."""
+    groups = _imagenet_c_groups(runs)
+    if not groups:
+        return
     order = sorted(groups, key=lambda g: (g[0] != "fp32", -g[1], g[2] == "ce", g[0] != "uniform"))
 
     def per_model(R, key, sel=lambda c, s: True):
@@ -256,66 +395,53 @@ def fig_imagenet_c(runs, out):
     save(fig, out, "fig_imagenet_c_corruptions")
 
 
-def fig_teaser(rows, out, fp32, ptq_rows=None, ymin=60, ymax=90, budgets=(4, 5, 6), qat=None):
-    if not rows:
+def fig_teaser(runs, out, fp32, ymin=55, ymax=90):
+    """fig:teaser: test top-1 vs bits per weight, PTQ (dashed) and KD QAT (solid, mean ± std over seeds).
+    An SGMP model sits at the bit width of the uniform model with the same size."""
+    ptq, qat = _ptq_points(runs), {}
+    for r in _qat_runs(runs):
+        if r["loss"] == "kd":
+            qat.setdefault((r["method"], r["budget"]), []).append(r["top1"])
+    if not ptq or not qat:
+        print("fig_teaser: skipped, needs PTQ allocations and QAT runs")
         return
-    sg = sorted((float(r["u"]), r["val_top1"]) for r in rows if r["algo"] == "sgmp_greedy")
-    un = {float(r["u"]): r["val_top1"] for r in rows if r["algo"] == "uniform"}
-    for r in ptq_rows or []:
-        if r["method"] == "mse" and r["abits"] == 8 and r["wbits"] < 32 and float(r["wbits"]) not in un:
-            un[float(r["wbits"])] = r["top1"]
-    un = sorted(p for p in un.items() if p[1] >= ymin)
-    sg = [p for p in sg if p[0] in budgets]
-    if 8.0 in dict(un):
-        sg.append((8.0, dict(un)[8.0]))
-    if not un or not sg:
-        print("fig_teaser: skipped, need both uniform and sgmp_greedy points")
-        return
-    if qat:
-        fig, (ax, axq) = plt.subplots(1, 2, figsize=(7.0, 2.5), gridspec_kw={"width_ratios": [1.7, 1], "wspace": 0.32})
-    else:
-        fig, ax = plt.subplots(figsize=(5.2, 2.5))
-    ax.plot(*zip(*un), marker="s", color=C[1], lw=2, ms=6, mec=SURF, mew=1.2, label="Uniform precision", zorder=3)
-    ax.plot(*zip(*sg), marker="o", color=C[0], lw=2, ms=6, mec=SURF, mew=1.2, label="SGMP (ours)", zorder=4)
+    fig, ax = plt.subplots(figsize=(5.2, 3.0))
+    # QAT points of the two methods are ~0.1 apart, invisible at full scale: repeat them in a zoomed inset.
+    ins = ax.inset_axes([0.63, 0.09, 0.355, 0.56])
+    for m, lab, col, mk in (("uniform", "Uniform", C[1], "s"), ("sgmp", "SGMP (ours)", C[0], "o")):
+        P = sorted((b, v) for (mm, b), v in ptq.items() if mm == m)
+        ax.plot(*zip(*P), ls=(0, (4, 2)), marker=mk, color=col, mfc=SURF, mec=col, mew=1.3, lw=1.4, ms=5,
+                label=f"{lab}, PTQ (no training)", zorder=3)
+        for b, v in P:                      # points below the axis: arrow + value at the bottom edge
+            if v < ymin:
+                ax.annotate(f"{v:.1f}%", (b, ymin), xytext=(9, 4), textcoords="offset points", fontsize=7,
+                            color=col, ha="left", va="bottom")
+                ax.plot([b], [ymin + 0.6], marker="v", color=col, ms=5, zorder=4, clip_on=False)
+        Q = sorted((b, _ms(v)) for (mm, b), v in qat.items() if mm == m)
+        ax.errorbar([b for b, _ in Q], [s[0] for _, s in Q], yerr=[s[1] for _, s in Q], color=col, marker=mk,
+                    mec=SURF, mew=1, lw=2, ms=6, capsize=2, label=f"{lab}, QAT (10 epochs)", zorder=4)
+        ins.errorbar([b for b, _ in Q], [s[0] for _, s in Q], yerr=[s[1] for _, s in Q], color=col, marker=mk,
+                     mec=SURF, mew=1, lw=1.6, ms=4.5, capsize=2, zorder=4)
+    xs = sorted({b for _, b in ptq} | {b for _, b in qat})
+    qx = sorted({b for _, b in qat})
     if fp32:
-        ax.axhline(fp32, color=INK2, lw=1, ls=(0, (3, 2)), zorder=2, label="Full precision (FP32)")
-    u4 = min(un, key=lambda p: abs(p[0] - 4)); s4 = min(sg, key=lambda p: abs(p[0] - u4[0]))
-    ax.annotate("", xy=(u4[0] + 0.07, s4[1] - 0.6), xytext=(u4[0] + 0.07, u4[1] + 0.6),
-                arrowprops=dict(arrowstyle="|-|,widthA=0.25,widthB=0.25", color=INK, lw=1, shrinkA=0, shrinkB=0))
-    ax.annotate(f"+{s4[1]-u4[1]:.1f} points", (u4[0] + 0.13, u4[1] + 0.6 * (s4[1] - u4[1])),
-                fontsize=7.5, color=INK, va="center", ha="left")
-    xs = sorted({p[0] for p in un + sg})
-    ax.set_xlim(xs[0] - 0.25, xs[-1] + 0.25); ax.set_xticks(xs, [f"{x:g}" for x in xs])
-    ax.set_ylim(ymin, ymax); ax.set_yticks(range(ymin, ymax + 1, 10))
-    ax.grid(axis="x", visible=False)
-    ax.set_xlabel("Bits per weight")
-    ax.set_ylabel("Test top-1 (%)")
-    ax.legend(fontsize=7.5, loc="lower left", bbox_to_anchor=(0, 1.0), ncol=3, frameon=False,
-              handlelength=1.6, columnspacing=1.0, borderaxespad=0.3)
-    ax.set_title("Quantization only (PTQ)", loc="left", fontsize=8.5, pad=22)
-    if qat:
-        items = [("SGMP", s4[1], qat["sgmp"], C[0], "o"), ("Uniform", u4[1], qat["uniform"], C[1], "s")]
-        for y, (lab, before, after, col, mk) in enumerate(items):
-            axq.plot([before, after], [y, y], color=col, lw=2, zorder=2)
-            axq.plot([before], [y], marker=mk, ms=6.5, color=col, mec=SURF, mew=1.2, ls="none", zorder=3)
-            axq.plot([after], [y], marker=mk, ms=6.5, mfc=SURF, mec=col, mew=1.6, ls="none", zorder=3)
-            axq.annotate(f"{before:.1f}", (before, y), xytext=(0, 7), textcoords="offset points",
-                         ha="center", fontsize=7.5, color=INK2)
-            axq.annotate(f"{after:.1f}", (after, y), xytext=(0, -9), textcoords="offset points",
-                         ha="center", va="top", fontsize=7.5, color=INK,
-                         bbox=dict(boxstyle="square,pad=0.15", fc=SURF, ec="none"), zorder=6)
-        if fp32:
-            axq.axvline(fp32, color=INK2, lw=1, ls=(0, (3, 2)), zorder=1)
-        axq.set_yticks(range(len(items)), [i[0] for i in items]); axq.set_ylim(len(items) - 0.4, -0.6)
-        lo = min(70, 5 * int(min(v for i in items for v in i[1:3]) // 5))
-        axq.set_xlim(lo, ymax); axq.set_xticks(range(lo, ymax + 1, 5))
-        axq.set_xlabel("Test top-1 (%)"); axq.grid(axis="y", visible=False)
-        axq.tick_params(axis="y", length=0)
-        axq.set_title("4 bits: before → after QAT", loc="left", fontsize=8.5, pad=22)
-        axq.plot([], [], marker="o", ms=6, color=INK2, mec=SURF, ls="none", label="PTQ")
-        axq.plot([], [], marker="o", ms=6, mfc=SURF, mec=INK2, mew=1.4, ls="none", label="QAT, 10 epochs")
-        axq.legend(fontsize=7.5, loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2, frameon=False,
-                   handlelength=1.0, columnspacing=1.0, borderaxespad=0.3)
+        ax.axhline(fp32, color=INK2, lw=1, ls=(0, (1, 1.5)), zorder=2, label=f"FP32 ({fp32:.1f}%)")
+        ins.axhline(fp32, color=INK2, lw=1, ls=(0, (1, 1.5)), zorder=2)
+        ins.annotate("FP32", (qx[0], fp32), xytext=(-2, -3), textcoords="offset points", fontsize=6.5, color=INK2,
+                     ha="left", va="top")
+        ins.set_ylim(top=fp32 + 0.15)
+    ax.set_xticks(xs, [f"{x:g}" for x in xs]); ax.set_xlim(xs[0] - 0.25, xs[-1] + 0.25)
+    ax.set_ylim(ymin, ymax); ax.grid(axis="x", visible=False)
+    ax.set_xlabel("Bits per weight (size of the matching uniform model)"); ax.set_ylabel("Test top-1 (%)")
+    h, l = ax.get_legend_handles_labels()
+    order = [l.index(x) for x in sorted(l, key=lambda x: (x.startswith("FP32"), "SGMP" in x, "QAT" in x))]
+    ax.legend([h[i] for i in order], [l[i] for i in order], fontsize=7, loc="upper center",
+              bbox_to_anchor=(0.5, -0.2), ncol=3, frameon=False)
+    ins.set_xticks(qx, [f"{x:g}" for x in qx], fontsize=6.5); ins.tick_params(axis="y", labelsize=6.5)
+    ins.set_xlim(qx[0] - 0.3, qx[-1] + 0.3); ins.grid(axis="x", visible=False)
+    ins.set_facecolor(SURF); ins.set_title("After QAT, zoomed", fontsize=7, loc="left", pad=3)
+    for s in ins.spines.values():
+        s.set_visible(True); s.set_color(AXIS)
     save(fig, out, "fig_teaser")
 
 
@@ -323,24 +449,23 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", default="runs")
     ap.add_argument("--out", default="figs")
-    ap.add_argument("--qat_uniform", default="u4_s0", help="run name under <runs>/qat for uniform 4-bit QAT")
-    ap.add_argument("--qat_sgmp", default="sgmp4_s0", help="run name under <runs>/qat for SGMP 4-bit QAT")
+    ap.add_argument("--data", default=os.environ.get("DATA"),
+                    help="ImageNet-100 root (for classes.json, to name classes in fig_class_drop); default $DATA")
+    ap.add_argument("--no_torch", action="store_true", help="skip fig_class_drop, the only part that loads torch")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     f = os.path.join(args.runs, "fp32", "final.json")
     fp32 = json.load(open(f))["top1"] if os.path.exists(f) else None
-    qat = {}
-    for key, d in (("uniform", args.qat_uniform), ("sgmp", args.qat_sgmp)):
-        f = os.path.join(args.runs, "qat", d, "final.json")
-        if os.path.exists(f):
-            qat[key] = json.load(open(f))["top1"]
-    fig_teaser(jl(os.path.join(args.runs, 'sgmp', 'allocations.jsonl')), args.out, fp32,
-               jl(os.path.join(args.runs, 'ptq', 'ptq.jsonl')), qat=qat if len(qat) == 2 else None)
+    fig_teaser(args.runs, args.out, fp32)
     fig_allocations(args.runs, args.out, fp32)
     fig_sensitivity(args.runs, args.out)
     fig_ptq(args.runs, args.out, fp32)
     fig_qat(args.runs, args.out)
+    table_qat(args.runs)
     fig_imagenet_c(args.runs, args.out)
+    fig_imagenet_c_families(args.runs, args.out)
+    if not args.no_torch:
+        fig_class_drop(args.runs, args.out, args.data)
 
 
 if __name__ == "__main__":
