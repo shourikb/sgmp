@@ -11,9 +11,11 @@ runs/sgmp/*
 runs/fp32/*
 !runs/fp32/best.pt
 !runs/fp32/final.json
+!runs/fp32/val_logits.pt
 !runs/qat/
 !runs/qat/**
 !runs/imagenet_c/
+!runs/sgmp_3bit_with2/
 figs/
 logs/*
 !logs/.gitkeep

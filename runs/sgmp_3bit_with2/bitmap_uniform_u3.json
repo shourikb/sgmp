@@ -1,0 +1,31 @@
+{
+ "u": 3.0,
+ "algo": "uniform",
+ "budget_mb": 4.264272,
+ "size_mb": 4.264272,
+ "sum_omega": 1.16751548089087,
+ "holdout_top1": 8.900000154972076,
+ "val_top1": 7.339999824762344,
+ "val_ece": 15.014299750328064,
+ "bitmap": {
+  "layer1.0.conv1": 3,
+  "layer1.0.conv2": 3,
+  "layer1.1.conv1": 3,
+  "layer1.1.conv2": 3,
+  "layer2.0.conv1": 3,
+  "layer2.0.conv2": 3,
+  "layer2.0.downsample.0": 3,
+  "layer2.1.conv1": 3,
+  "layer2.1.conv2": 3,
+  "layer3.0.conv1": 3,
+  "layer3.0.conv2": 3,
+  "layer3.0.downsample.0": 3,
+  "layer3.1.conv1": 3,
+  "layer3.1.conv2": 3,
+  "layer4.0.conv1": 3,
+  "layer4.0.conv2": 3,
+  "layer4.0.downsample.0": 3,
+  "layer4.1.conv1": 3,
+  "layer4.1.conv2": 3
+ }
+}
